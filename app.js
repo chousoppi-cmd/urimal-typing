@@ -289,6 +289,207 @@ $("setup").addEventListener("submit", e => { e.preventDefault(); startFromMenu()
 if (matchMedia("(hover: none) and (pointer: coarse)").matches) $("touchNote").hidden = false;
 $("foot").textContent = `単語データ：ウリマル学習/vocab より ${DATA.built || "—"} に生成（${(DATA.groups || []).length}まとめ・${(DATA.lessons || []).length}回分・${entries.length}件）`;
 
+/* ================= みんなで競う（Firebase と REST で直接通信。外部スクリプトは読み込まない） =================
+   FIREBASE の apiKey / projectId は Firebase コンソール「プロジェクトの設定 → マイアプリ（ウェブ）」の値。
+   ウェブ用の apiKey は公開前提の識別子（秘密鍵ではない）。書き込みの制限は Firestore のセキュリティルールで行う。
+   空のままなら競うモードは「送信しない」状態で遊べる。 */
+const FIREBASE = { apiKey: "", projectId: "" };
+const NET_ON = !!(FIREBASE.apiKey && FIREBASE.projectId);
+const DAILY_N = 20, TA_SEC = 60;
+const TA_LV = { all: "", lv1: "初級", lv2: "中級", lv3: "上級" };
+const TA_LABEL = { all: "すべて", lv1: "初級", lv2: "中級", lv3: "上級" };
+let mode = "practice"; // practice | daily | ta
+let taLevel = "all";
+
+function jstDate() { return new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10); }
+// 文字列から決まる乱数（日付が同じなら全員同じ出題になる）
+function seeded(str) {
+  let h = 1779033703 ^ str.length;
+  for (let i = 0; i < str.length; i++) { h = Math.imul(h ^ str.charCodeAt(i), 3432918353); h = h << 13 | h >>> 19; }
+  return () => { h = Math.imul(h ^ h >>> 16, 2246822507); h = Math.imul(h ^ h >>> 13, 3266489909); h ^= h >>> 16; return (h >>> 0) / 4294967296; };
+}
+const typeable = e => e.kind === "word" && e.cat !== "総復習テスト" && toUnits(e.ko).some(u => u.keys.length);
+function dailySet(date) {
+  const pool = entries.filter(typeable).sort((a, b) => a.ko < b.ko ? -1 : a.ko > b.ko ? 1 : 0);
+  const rnd = seeded("daily-" + date), out = [], used = new Set();
+  const n = Math.min(DAILY_N, new Set(pool.map(e => e.ko)).size);
+  while (out.length < n) {
+    const e = pool[Math.floor(rnd() * pool.length)];
+    if (!used.has(e.ko)) { used.add(e.ko); out.push(e); }
+  }
+  return out;
+}
+function taPool(lv) { return entries.filter(e => typeable(e) && (!TA_LV[lv] || e.level === TA_LV[lv])); }
+
+/* ニックネーム */
+const NG_WORDS = ["死ね", "しね", "殺す", "ころす", "fuck", "shit", "sex", "セックス", "ちんこ", "まんこ", "씨발", "시발", "좆", "병신", "admin", "運営", "管理者"];
+function cleanName(s) {
+  return String(s || "").normalize("NFKC").replace(/[\u0000-\u001f\u007f<>"'`&\\]/g, "").replace(/\s+/g, " ").trim().slice(0, 12);
+}
+function nameProblem(s) {
+  if (!s) return "ニックネームを入れてください";
+  const low = s.toLowerCase().replace(/\s/g, "");
+  if (NG_WORDS.some(w => low.includes(w))) return "そのニックネームは使えません";
+  return "";
+}
+const nickInput = $("nickInput");
+try { nickInput.value = cleanName(localStorage.getItem("ut-nick")); } catch (e) {}
+nickInput.addEventListener("change", () => {
+  nickInput.value = cleanName(nickInput.value);
+  try { localStorage.setItem("ut-nick", nickInput.value); } catch (e) {}
+});
+if (!NET_ON) $("competeNote").insertAdjacentHTML("afterbegin", "<b>※ ランキングはまだ準備中です（遊べますが記録は送信されません）。</b><br>");
+
+/* 匿名ログイン（Firebase Auth REST）。トークンはこのブラウザにだけ保存 */
+const AUTH_KEY = "ut-auth";
+function loadAuth() {
+  try {
+    const a = JSON.parse(localStorage.getItem(AUTH_KEY) || "null");
+    if (a && typeof a.uid === "string" && typeof a.refreshToken === "string") return a;
+  } catch (e) {}
+  return null;
+}
+function saveAuth(a) { try { localStorage.setItem(AUTH_KEY, JSON.stringify(a)); } catch (e) {} }
+async function getAuth() {
+  let a = loadAuth();
+  if (a && a.idToken && a.exp > Date.now() + 60e3) return a;
+  const key = encodeURIComponent(FIREBASE.apiKey);
+  if (a) {
+    const r = await fetch(`https://securetoken.googleapis.com/v1/token?key=${key}`, {
+      method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "grant_type=refresh_token&refresh_token=" + encodeURIComponent(a.refreshToken)
+    });
+    if (r.ok) {
+      const j = await r.json();
+      a = { uid: j.user_id, idToken: j.id_token, refreshToken: j.refresh_token, exp: Date.now() + (+j.expires_in || 3600) * 1000 };
+      saveAuth(a); return a;
+    }
+  }
+  const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${key}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ returnSecureToken: true })
+  });
+  if (!r.ok) throw new Error("auth " + r.status);
+  const j = await r.json();
+  a = { uid: j.localId, idToken: j.idToken, refreshToken: j.refreshToken, exp: Date.now() + (+j.expiresIn || 3600) * 1000 };
+  saveAuth(a); return a;
+}
+
+/* Firestore REST：boards/{ボード}/scores/{uid} に1人1件 */
+const fsBase = () => `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE.projectId)}/databases/(default)/documents`;
+async function submitScore(board, rec) {
+  const a = await getAuth();
+  const fields = {
+    name: { stringValue: rec.name },
+    score: { integerValue: String(rec.score) },
+    acc: { doubleValue: rec.acc },
+    kpm: { integerValue: String(rec.kpm) }
+  };
+  const r = await fetch(`${fsBase()}/boards/${board}/scores/${encodeURIComponent(a.uid)}`, {
+    method: "PATCH", headers: { "Content-Type": "application/json", Authorization: "Bearer " + a.idToken },
+    body: JSON.stringify({ fields })
+  });
+  if (r.status === 403) return "denied"; // ルールで拒否（今日は送信済み／自己ベスト未満）
+  if (!r.ok) throw new Error("http " + r.status);
+  return "ok";
+}
+async function fetchTop(board, n = 30) {
+  const body = { structuredQuery: { from: [{ collectionId: "scores" }], orderBy: [{ field: { fieldPath: "score" }, direction: "DESCENDING" }], limit: n } };
+  const r = await fetch(`${fsBase()}/boards/${board}:runQuery?key=${encodeURIComponent(FIREBASE.apiKey)}`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  });
+  if (!r.ok) throw new Error("http " + r.status);
+  const rows = await r.json();
+  const num = v => { const x = Number(v); return Number.isFinite(x) ? x : 0; };
+  return (Array.isArray(rows) ? rows : []).filter(x => x && x.document).map(x => {
+    const f = x.document.fields || {};
+    return {
+      uid: String(x.document.name || "").split("/").pop(),
+      name: cleanName((f.name || {}).stringValue) || "?",
+      score: num((f.score || {}).integerValue),
+      acc: num((f.acc || {}).doubleValue ?? (f.acc || {}).integerValue),
+      kpm: num((f.kpm || {}).integerValue)
+    };
+  });
+}
+const boardOf = () => mode === "daily" ? "daily_" + questions._date : "ta60_" + taLevel;
+
+/* ランキング画面 */
+const rankEl = $("ranking");
+let rankBoard = "daily";
+async function showRanking(board) {
+  rankBoard = board || rankBoard;
+  state = "ranking";
+  show(rankEl);
+  for (const b of $("rankTabs").querySelectorAll("button")) b.setAttribute("aria-pressed", String(b.dataset.board === rankBoard));
+  const body = $("rankBody"), msg = $("rankMsg");
+  body.innerHTML = ""; msg.classList.remove("err");
+  if (!NET_ON) { msg.textContent = "ランキングはまだ準備中です。"; return; }
+  const want = rankBoard, id = want === "daily" ? "daily_" + jstDate() : want;
+  msg.textContent = "読み込み中…";
+  try {
+    const rows = await fetchTop(id);
+    if (state !== "ranking" || rankBoard !== want) return; // 別のタブに切り替わった
+    const me = (loadAuth() || {}).uid;
+    body.innerHTML = rows.map((r, i) => `<tr class="${r.uid === me ? "me" : ""}"><td style="text-align:right">${i + 1}</td><td>${esc(r.name)}</td><td style="text-align:right">${r.score}</td><td style="text-align:right">${r.acc}%</td><td style="text-align:right">${r.kpm}</td></tr>`).join("");
+    msg.textContent = rows.length ? (rankBoard === "daily" ? `${jstDate()} の記録（毎日0時にリセット）` : "自己ベストの記録") : "まだ記録がありません。";
+  } catch (e) {
+    msg.textContent = "読み込めませんでした（通信エラー）"; msg.classList.add("err");
+  }
+}
+$("rankTabs").addEventListener("click", e => { const b = e.target.closest("button[data-board]"); if (b) showRanking(b.dataset.board); });
+$("rankBtn").addEventListener("click", () => showRanking("daily"));
+$("rankBackBtn").addEventListener("click", () => toMenu());
+
+function competeName() {
+  const n = cleanName(nickInput.value);
+  nickInput.value = n;
+  const p = nameProblem(n);
+  if (p) { alert(p); nickInput.focus(); return null; }
+  try { localStorage.setItem("ut-nick", n); } catch (e) {}
+  return n;
+}
+function startDaily() {
+  if (!competeName()) return;
+  const date = jstDate();
+  mode = "daily";
+  questions = dailySet(date);
+  questions._date = date; questions._fromMenu = false;
+  let done = "";
+  try { done = localStorage.getItem("ut-daily-done") || ""; } catch (e) {}
+  questions._official = NET_ON && done !== date;
+  initAudio();
+  toReady();
+}
+function startTA() {
+  if (!competeName()) return;
+  taLevel = $("taLevel").value in TA_LV ? $("taLevel").value : "all";
+  const pool = taPool(taLevel);
+  if (!pool.length) return;
+  mode = "ta";
+  lastPool = pool;
+  questions = shuffle([...pool]);
+  questions._fromMenu = false;
+  initAudio();
+  toReady();
+}
+$("dailyBtn").addEventListener("click", startDaily);
+$("taBtn").addEventListener("click", startTA);
+
+async function afterCompete(rec) {
+  const msg = $("netMsg");
+  msg.classList.remove("err");
+  if (!NET_ON) { msg.textContent = "ランキングは準備中のため、記録は送信していません。"; return; }
+  if (mode === "daily" && !questions._official) { msg.textContent = "今日の本番は済んでいるので、今回は練習です（送信しません）。"; return; }
+  msg.textContent = "記録を送信中…";
+  try {
+    const r = await submitScore(boardOf(), rec);
+    msg.textContent = r === "ok" ? "ランキングに記録しました。"
+      : mode === "ta" ? "自己ベストに届かなかったので、ランキングは更新していません。" : "今日の記録はすでに登録されています。";
+  } catch (e) {
+    msg.textContent = "送信できませんでした（通信エラー）。"; msg.classList.add("err");
+  }
+}
+
 /* ================= ゲーム状態 ================= */
 let questions = [], qi = 0, cur = null, flat = [], pos = 0;
 let state = "title"; // title | menu | ready | play | result
@@ -301,11 +502,12 @@ function fmt(sec) {
   const m = String(Math.floor(sec / 60)).padStart(2, "0"), s = String(Math.floor(sec % 60)).padStart(2, "0");
   return `${m}:${s}.${Math.floor((sec % 1) * 10)}`;
 }
-function show(el) { for (const s of [$("title"), menuEl, gameEl, resultEl]) s.hidden = s !== el; }
+function show(el) { for (const s of [$("title"), menuEl, gameEl, resultEl, $("ranking")]) s.hidden = s !== el; }
 
 function startFromMenu() {
   const pool = poolFor();
   if (!pool.length) return;
+  mode = "practice";
   const n = +getVal("count");
   lastPool = pool;
   questions = shuffle([...pool]).slice(0, n || pool.length);
@@ -326,11 +528,16 @@ function toReady() {
   updateHud();
   $("bar").style.width = "0%";
   clearHi();
+  if (mode === "ta") $("hudTime").textContent = fmt(TA_SEC);
+  const countLine = mode === "daily"
+    ? `今日のチャレンジ（${esc(questions._date)}）全 ${questions.length} 問<br>${questions._official ? "本番：最初の1回だけ記録されます" : "練習：記録はされません"}`
+    : mode === "ta" ? `60秒タイムアタック（${esc(TA_LABEL[taLevel])}）<br>60秒でできるだけ多く打とう`
+    : `全 ${questions.length} 問`;
   stage.innerHTML = `
     <div class="ready">
       <div class="big">스페이스로 시작</div>
       <div>スペースキーで開始</div>
-      <div class="count">全 ${questions.length} 問</div>
+      <div class="count">${countLine}</div>
       <div class="hint">IMEが日本語入力のままでも大丈夫です。<kbd>Esc</kbd> でやり直し</div>
     </div>`;
   focusInput();
@@ -338,10 +545,23 @@ function toReady() {
 function begin() {
   state = "play";
   startTime = performance.now();
-  timer = setInterval(() => { $("hudTime").textContent = fmt((performance.now() - startTime) / 1000); }, 100);
+  if (mode === "daily" && questions._official) {
+    try { localStorage.setItem("ut-daily-done", questions._date); } catch (e) {} // 始めた時点で本番を消費
+  }
+  timer = setInterval(() => {
+    const el = (performance.now() - startTime) / 1000;
+    if (mode === "ta") {
+      $("hudTime").textContent = fmt(Math.max(0, TA_SEC - el));
+      if (el >= TA_SEC && (state === "play" || state === "between")) finish();
+    } else $("hudTime").textContent = fmt(el);
+  }, 100);
   nextQuestion();
 }
 function nextQuestion() {
+  if (mode === "ta" && qi >= questions.length) {
+    const more = shuffle([...lastPool]);
+    for (const e of more) questions.push(e);
+  }
   if (qi >= questions.length) return finish();
   cur = questions[qi];
   const units = toUnits(cur.ko);
@@ -357,6 +577,11 @@ function updateHud() {
   $("hudScore").textContent = score;
   const t = correct + miss;
   $("hudAcc").textContent = t ? `${Math.round(correct / t * 100)}%` : "—";
+  if (mode === "ta") {
+    $("hudQ").textContent = `${qi} 語`;
+    $("bar").style.width = `${Math.min(100, state === "play" || state === "between" ? (performance.now() - startTime) / 10 / TA_SEC : 0)}%`;
+    return;
+  }
   $("hudQ").textContent = `${Math.min(qi + (state === "play" ? 1 : 0), questions.length)} / ${questions.length}`;
   $("bar").style.width = `${questions.length ? qi / questions.length * 100 : 0}%`;
 }
@@ -462,7 +687,8 @@ function finish() {
   clearInterval(timer);
   state = "result";
   resultShownAt = performance.now();
-  const sec = (performance.now() - startTime) / 1000;
+  const sec = mode === "ta" ? TA_SEC : (performance.now() - startTime) / 1000;
+  $("netMsg").textContent = "";
   const total = correct + miss;
   const acc = total ? Math.round(correct / total * 1000) / 10 : 0;
   const kpm = sec > 0 ? Math.round(correct / sec * 60) : 0;
@@ -483,7 +709,14 @@ function finish() {
     }
   }
 
-  const rows = [...questions].sort((a, b) => (missBy.get(b.id) || 0) - (missBy.get(a.id) || 0));
+  if (mode !== "practice") {
+    const lab = mode === "daily" ? `今日のチャレンジ${questions._official ? "" : "（練習）"}` : `60秒タイムアタック・${TA_LABEL[taLevel]}（${qi}語）`;
+    $("rScore").insertAdjacentHTML("beforeend", `<span class="mode-badge">${esc(lab)}</span>`);
+    afterCompete({ name: cleanName(nickInput.value), score: Math.max(0, score), acc, kpm });
+  }
+
+  const played = mode === "ta" ? questions.slice(0, Math.min(qi + 1, questions.length)) : questions;
+  const rows = [...new Set(played)].sort((a, b) => (missBy.get(b.id) || 0) - (missBy.get(a.id) || 0));
   $("reviewBody").innerHTML = rows.map(e => {
     const m = missBy.get(e.id) || 0;
     return `<tr class="${m ? "weak" : ""}"><td class="ko">${esc(e.ko)}</td><td>${esc(e.read)}</td><td>${esc(e.ja)}</td><td class="miss">${m}</td></tr>`;
@@ -506,9 +739,15 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (state === "menu") {
-    if (e.key === "Enter" && !e.isComposing && document.activeElement && document.activeElement.tagName !== "BUTTON") {
+    const a = document.activeElement || {};
+    const busy = a.tagName === "BUTTON" || a.tagName === "SELECT" || (a.tagName === "INPUT" && a.type === "text");
+    if (e.key === "Enter" && !e.isComposing && !busy) {
       e.preventDefault(); startFromMenu();
     }
+    return;
+  }
+  if (state === "ranking") {
+    if (e.key === "Escape") { e.preventDefault(); toMenu(); }
     return;
   }
   if (state === "result") {
@@ -542,6 +781,8 @@ $("titleStartBtn").addEventListener("click", toMenu);
 $("quitBtn").addEventListener("click", e => { e.stopPropagation(); toMenu(); });
 $("menuBtn").addEventListener("click", toMenu);
 $("againBtn").addEventListener("click", () => {
+  if (mode === "daily") return startDaily();
+  if (mode === "ta") return startTA();
   const prev = questions;
   questions = shuffle([...prev]);
   questions._key = prev._key; questions._fromMenu = prev._fromMenu;
@@ -551,6 +792,7 @@ $("weakBtn").addEventListener("click", () => {
   const ids = new Set(($("weakBtn").dataset.ids || "").split(",").filter(Boolean).map(Number));
   const list = entries.filter(e => ids.has(e.id));
   if (!list.length) return;
+  mode = "practice";
   questions = shuffle(list);
   questions._fromMenu = false;
   toReady();

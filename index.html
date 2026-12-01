@@ -1,6 +1,6 @@
 <meta charset="utf-8">
 <title>조선말 타자련습</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src data:; connect-src https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -423,6 +423,21 @@ body { background: radial-gradient(1200px 600px at 50% -10%, var(--leaf), var(--
 .opt.lv-1 span { border-left: 5px solid var(--lv1); }
 .opt.lv-2 span { border-left: 5px solid var(--lv2); }
 .opt.lv-3 span { border-left: 5px solid var(--lv3); }
+
+/* ===== みんなで競う ===== */
+.compete { margin-top: 22px; border: 1.5px solid var(--key-edge); border-radius: 8px; padding: 14px 16px; display: grid; gap: 10px; }
+.compete h2 { margin: 0; font-size: .82rem; letter-spacing: .12em; color: var(--muted); font-weight: 500; }
+.compete .name-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: .85rem; }
+.compete input[type="text"] { font: inherit; padding: 6px 10px; border: 1.5px solid var(--key-edge); border-radius: 6px; background: var(--paper); color: var(--ink); width: 11em; }
+.compete .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.compete .note { font-size: .78rem; color: var(--muted); line-height: 1.7; }
+.compete select { font: inherit; padding: 6px 8px; border: 1.5px solid var(--key-edge); border-radius: 6px; background: var(--paper); color: var(--ink); }
+.net-msg { font-size: .85rem; color: var(--muted); margin-top: 10px; min-height: 1.4em; }
+.net-msg.err { color: var(--pen); }
+.rank-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.rank-tabs .btn[aria-pressed="true"] { background: var(--kaki, var(--pen)); border-color: var(--kaki, var(--pen)); color: #fff; }
+tr.me td { background: var(--hi); color: var(--hi-ink); }
+.mode-badge { display: inline-block; font-size: .78rem; border-radius: 3px; padding: 1px 8px; margin-left: 8px; background: var(--grid-soft); color: var(--ink); vertical-align: middle; }
 i.lv { font-style: normal; font-size: .68rem; color: #fff; border-radius: 3px; padding: 0 5px; margin-left: 6px; vertical-align: .1em; }
 i.lv.lv-1, #game .meta .lvtag.lv-1 { background: var(--lv1); border-color: var(--lv1); }
 i.lv.lv-2, #game .meta .lvtag.lv-2 { background: var(--lv2); border-color: var(--lv2); }
@@ -464,6 +479,24 @@ i.lv.lv-3, #game .meta .lvtag.lv-3 { background: var(--lv3); border-color: var(-
           <li>・ <kbd>Tab</kbd> でメニューへ</li>
           <li>・ <kbd>Shift</kbd> で濃音（ㄲ ㄸ ㅃ ㅆ ㅉ）</li>
         </ul>
+        <section class="compete" id="compete" aria-labelledby="competeH">
+          <h2 id="competeH">みんなで競う</h2>
+          <div class="name-row">
+            <label for="nickInput">ニックネーム</label>
+            <input type="text" id="nickInput" maxlength="12" autocomplete="off" spellcheck="false" placeholder="1〜12文字">
+          </div>
+          <div class="btns">
+            <button class="btn primary" id="dailyBtn" type="button">今日のチャレンジ（20語）</button>
+          </div>
+          <div class="btns">
+            <button class="btn primary" id="taBtn" type="button">60秒タイムアタック</button>
+            <select id="taLevel" aria-label="タイムアタックのレベル">
+              <option value="all">すべて</option><option value="lv1">初級</option><option value="lv2">中級</option><option value="lv3">上級</option>
+            </select>
+          </div>
+          <div class="btns"><button class="btn" id="rankBtn" type="button">ランキングを見る</button></div>
+          <div class="note" id="competeNote">今日のチャレンジは全員同じ20語で、記録されるのは1日1回目だけです（始めた時点で1回とみなします）。タイムアタックは何度でも挑戦でき、自己ベストが記録されます。<br>送信するのはニックネーム・スコア・正確率・打鍵数だけです。本名は使わないでください。</div>
+        </section>
       </div>
       <form class="setup" id="setup">
         <fieldset class="field">
@@ -546,6 +579,7 @@ i.lv.lv-3, #game .meta .lvtag.lv-3 { background: var(--lv3); border-color: var(-
         <div><b id="rMiss">—</b><span>誤タイプ</span></div>
       </div>
     </div>
+    <div class="net-msg" id="netMsg" aria-live="polite"></div>
     <h2 class="review-title">今回の単語（ミスが多い順）</h2>
     <div class="table-wrap">
       <table>
@@ -557,6 +591,30 @@ i.lv.lv-3, #game .meta .lvtag.lv-3 { background: var(--lv3); border-color: var(-
       <button class="btn primary" id="againBtn" type="button">もう一度（Enter）</button>
       <button class="btn" id="weakBtn" type="button">ミスした語だけ復習</button>
       <button class="btn" id="menuBtn" type="button">メニューへ（Esc）</button>
+    </div>
+    </div>
+  </section>
+
+  <!-- ランキング -->
+  <section class="sheet" id="ranking" hidden>
+    <div class="band"><div class="brand-mini"><b>조선말 타자련습</b><small>朝鮮語タイピング練習</small></div><span class="band-lab">ランキング</span></div>
+    <div class="paper">
+    <div class="rank-tabs" id="rankTabs">
+      <button class="btn" type="button" data-board="daily" aria-pressed="true">今日のチャレンジ</button>
+      <button class="btn" type="button" data-board="ta60_all" aria-pressed="false">タイムアタック（すべて）</button>
+      <button class="btn" type="button" data-board="ta60_lv1" aria-pressed="false">初級</button>
+      <button class="btn" type="button" data-board="ta60_lv2" aria-pressed="false">中級</button>
+      <button class="btn" type="button" data-board="ta60_lv3" aria-pressed="false">上級</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th style="text-align:right">順位</th><th>ニックネーム</th><th style="text-align:right">スコア</th><th style="text-align:right">正確率</th><th style="text-align:right">打鍵/分</th></tr></thead>
+        <tbody id="rankBody"></tbody>
+      </table>
+    </div>
+    <div class="net-msg" id="rankMsg" aria-live="polite"></div>
+    <div class="actions">
+      <button class="btn" id="rankBackBtn" type="button">メニューへ（Esc）</button>
     </div>
     </div>
   </section>
