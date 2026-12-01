@@ -293,7 +293,7 @@ $("foot").textContent = `単語データ：ウリマル学習/vocab より ${DAT
    FIREBASE の apiKey / projectId は Firebase コンソール「プロジェクトの設定 → マイアプリ（ウェブ）」の値。
    ウェブ用の apiKey は公開前提の識別子（秘密鍵ではない）。書き込みの制限は Firestore のセキュリティルールで行う。
    空のままなら競うモードは「送信しない」状態で遊べる。 */
-const FIREBASE = { apiKey: "", projectId: "" };
+const FIREBASE = { apiKey: "AIzaSyBhnpyN7t4RGMuvH3vYTykdq5N0H4MRjRw", projectId: "urimal-typing" };
 const NET_ON = !!(FIREBASE.apiKey && FIREBASE.projectId);
 const DAILY_N = 20, TA_SEC = 60;
 const TA_LV = { all: "", lv1: "初級", lv2: "中級", lv3: "上級" };
