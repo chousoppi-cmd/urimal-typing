@@ -364,14 +364,12 @@ function updateHud() {
 function renderQuestion() {
   const e = cur;
   const kindLab = e.kind === "word" ? "単語" : "例文";
-  const south = e.head ? `<div class="south"><span class="lab">見出し語</span><span class="ko" style="text-decoration:none">${esc(e.head)}</span></div>` : "";
   stage.innerHTML = `
     <div class="meta">${e.level ? `<span class="tag lvtag lv-${({初級:1,中級:2,上級:3})[e.level]}">${esc(e.level)}</span>` : ""}<span class="tag ltag">${esc(e.lesson)}</span><span class="tag ctag">${esc(e.cat || kindLab)}</span><span class="tag">${kindLab}</span></div>
     <div class="target" id="target" aria-label="打つ言葉"></div>
     <div class="cells" id="cells"></div>
     <div class="reading">${esc(e.read)}</div>
     <div class="gloss">${esc(e.ja)}${e.hanja ? `<span class="hanja">${esc(e.hanja)}</span>` : ""}</div>
-    ${south}
     <div class="jamo" id="jamo"></div>`;
   paint();
 }
