@@ -548,7 +548,7 @@ i.lv.lv-3, #game .meta .lvtag.lv-3 { background: var(--lv3); border-color: var(-
     <h2 class="review-title">今回の単語（ミスが多い順）</h2>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>北（文化語）</th><th>読み</th><th>意味</th><th>韓国</th><th style="text-align:right">ミス</th></tr></thead>
+        <thead><tr><th>ウリマル</th><th>読み</th><th>意味</th><th style="text-align:right">ミス</th></tr></thead>
         <tbody id="reviewBody"></tbody>
       </table>
     </div>
@@ -1062,7 +1062,7 @@ function finish() {
   const rows = [...questions].sort((a, b) => (missBy.get(b.id) || 0) - (missBy.get(a.id) || 0));
   $("reviewBody").innerHTML = rows.map(e => {
     const m = missBy.get(e.id) || 0;
-    return `<tr class="${m ? "weak" : ""}"><td class="ko">${esc(e.ko)}</td><td>${esc(e.read)}</td><td>${esc(e.ja)}</td><td class="sk">${esc(e.south || (e.head ? "見出し語：" + e.head : "—"))}</td><td class="miss">${m}</td></tr>`;
+    return `<tr class="${m ? "weak" : ""}"><td class="ko">${esc(e.ko)}</td><td>${esc(e.read)}</td><td>${esc(e.ja)}</td><td class="miss">${m}</td></tr>`;
   }).join("");
   $("weakBtn").disabled = !rows.some(e => missBy.get(e.id));
   $("weakBtn").dataset.ids = rows.filter(e => missBy.get(e.id)).map(e => e.id).join(",");
